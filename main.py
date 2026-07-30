@@ -15,7 +15,7 @@ app = FastAPI(title="Vidyutcheck API", description="Electricity Bill Auditor & J
 # Enable CORS for local development
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # In production, restrict this to the frontend domain
+    allow_origins=["*"],  # In production, restrict this to the frontend domain
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -27,8 +27,8 @@ TARIFF_PLANS = {
         "name": "Pacific Gas & Electric (PG&E) - E-1 Residential",
         "region": "California, USA",
         "currency": "$",
-        "energy_rate": 0.32,  # $ per kWh
-        "demand_charge_rate": 0.0, # Residential usually has no demand charge
+        "energy_rate": 0.32,
+        "demand_charge_rate": 0.0,
         "fixed_charge": 10.00,
         "tax_rate": 0.08,
         "power_factor_threshold": None
@@ -37,18 +37,18 @@ TARIFF_PLANS = {
         "name": "Consolidated Edison (ConEd) - EL2 Commercial",
         "region": "New York, USA",
         "currency": "$",
-        "energy_rate": 0.18,  # $ per kWh
-        "demand_charge_rate": 18.50, # $ per kW of peak demand
+        "energy_rate": 0.18,
+        "demand_charge_rate": 18.50,
         "fixed_charge": 25.00,
         "tax_rate": 0.085,
-        "power_factor_threshold": 0.90 # Penalty below 0.90
+        "power_factor_threshold": 0.90
     },
     "in-msedcl-industrial": {
         "name": "MSEDCL - HT-I Industrial",
         "region": "Maharashtra, India",
         "currency": "₹",
-        "energy_rate": 8.50,  # ₹ per kWh
-        "demand_charge_rate": 450.00, # ₹ per kVA of billing demand
+        "energy_rate": 8.50,
+        "demand_charge_rate": 450.00,
         "fixed_charge": 500.00,
         "tax_rate": 0.16,
         "power_factor_threshold": 0.90
@@ -57,8 +57,8 @@ TARIFF_PLANS = {
         "name": "BESCOM - LT-3 Commercial",
         "region": "Karnataka, India",
         "currency": "₹",
-        "energy_rate": 7.20,  # ₹ per kWh
-        "demand_charge_rate": 220.00, # ₹ per kW
+        "energy_rate": 7.20,
+        "demand_charge_rate": 220.00,
         "fixed_charge": 150.00,
         "tax_rate": 0.09,
         "power_factor_threshold": 0.85
@@ -83,7 +83,7 @@ class BillInput(BaseModel):
     reported_total: float = Field(default=3393.98)
 
 class ChatMessage(BaseModel):
-    role: str # 'user' or 'model'
+    role: str  # 'user' or 'model'
     parts: str
 
 class ChatRequest(BaseModel):
@@ -107,12 +107,12 @@ class DisputeLetterRequest(BaseModel):
 def run_bill_audit(bill: BillInput, tariff: Dict[str, Any]) -> Dict[str, Any]:
     errors = []
     savings = 0.0
-    
-    # 1. Calculation checks
+
+    # 1. Energy charge verification
     energy_rate = tariff["energy_rate"]
     expected_energy_charge = round(bill.consumption * bill.meter_multiplier * energy_rate, 2)
     energy_charge_diff = round(abs(bill.reported_energy_charge - expected_energy_charge), 2)
-    
+
     if energy_charge_diff > 1.0:
         errors.append({
             "type": "ENERGY_CHARGE_ERROR",
@@ -124,13 +124,10 @@ def run_bill_audit(bill: BillInput, tariff: Dict[str, Any]) -> Dict[str, Any]:
 
     # 2. Demand charge audit
     demand_rate = tariff["demand_charge_rate"]
-    # If billing demand exceeds contracted demand, some utilities apply a penalty or cap the contracted demand
-    # Normal demand charge should be: peak_demand * demand_rate
     expected_demand_charge = round(bill.peak_demand * demand_rate, 2)
     demand_charge_diff = round(abs(bill.reported_demand_charge - expected_demand_charge), 2)
-    
+
     if demand_charge_diff > 1.0:
-        # Check if they overbilled based on peak demand
         if bill.reported_demand_charge > expected_demand_charge:
             errors.append({
                 "type": "DEMAND_CHARGE_ERROR",
@@ -142,18 +139,13 @@ def run_bill_audit(bill: BillInput, tariff: Dict[str, Any]) -> Dict[str, Any]:
 
     # 3. Power Factor Audit
     pf_threshold = tariff.get("power_factor_threshold")
-    expected_pf_penalty = 0.0
-    
+
     if pf_threshold and bill.power_factor < pf_threshold:
-        # standard billing rule: 1% surcharge on energy charge for every 0.01 drop below threshold
         pf_deficit = round(pf_threshold - bill.power_factor, 2)
-        penalty_percentage = pf_deficit * 100 # e.g. 0.06 drop = 6% penalty
+        penalty_percentage = pf_deficit * 100
         expected_pf_penalty = round(expected_energy_charge * (penalty_percentage / 100), 2)
-        
-        # Check if user was overcharged on penalty
-        # In our mock logic, let's look if surcharges include a high power factor penalty
+
         if bill.power_factor < 0.85:
-            # Recommend power factor correction
             pf_correction_savings = round(expected_pf_penalty, 2)
             errors.append({
                 "type": "LOW_POWER_FACTOR_WARNING",
@@ -179,7 +171,7 @@ def run_bill_audit(bill: BillInput, tariff: Dict[str, Any]) -> Dict[str, Any]:
     subtotal = expected_energy_charge + expected_demand_charge + expected_fixed_charge + bill.reported_surcharges
     expected_taxes = round(subtotal * tariff["tax_rate"], 2)
     tax_diff = round(abs(bill.reported_taxes - expected_taxes), 2)
-    
+
     if tax_diff > 2.0:
         errors.append({
             "type": "TAX_CALCULATION_ERROR",
@@ -192,7 +184,7 @@ def run_bill_audit(bill: BillInput, tariff: Dict[str, Any]) -> Dict[str, Any]:
     # 6. Total Check
     expected_total = round(expected_energy_charge + expected_demand_charge + expected_fixed_charge + bill.reported_surcharges + expected_taxes, 2)
     math_diff = round(abs(bill.reported_total - (bill.reported_energy_charge + bill.reported_demand_charge + bill.reported_fixed_charge + bill.reported_surcharges + bill.reported_taxes)), 2)
-    
+
     if math_diff > 0.1:
         errors.append({
             "type": "SUMMATION_ERROR",
@@ -228,7 +220,7 @@ def get_tariffs():
 def audit_bill(bill: BillInput):
     if bill.provider_id not in TARIFF_PLANS:
         raise HTTPException(status_code=400, detail="Unknown utility provider ID")
-    
+
     tariff = TARIFF_PLANS[bill.provider_id]
     result = run_bill_audit(bill, tariff)
     return result
@@ -266,10 +258,8 @@ Contact: Via account records
 
 @app.post("/api/chat")
 async def chat_with_jarvis(req: ChatRequest):
-    # Determine the API key. Try override first, then environment variable.
     api_key = req.api_key_override or os.getenv("GEMINI_API_KEY")
-    
-    # Context prompt configuration
+
     context_instruction = """
 You are Jarvis, a brilliant, helpful, and highly sophisticated AI Energy Consultant and Electricity Bill Auditor.
 You speak in a professional, polite, yet technically sharp tone (reminiscent of Tony Stark's assistant Jarvis: articulate, refined, and intelligent).
@@ -281,17 +271,15 @@ Guidelines:
 - Refer to yourself as "Jarvis".
 - If the user has uploaded/shared a bill, use that context to answer specific questions.
 """
-    
+
     if req.bill_context:
         context_instruction += f"\nActive Bill Context: {json.dumps(req.bill_context, indent=2)}\n"
 
-    # If no API key is available, use a fallback offline model response to prevent crash.
     if not api_key or api_key == "your_gemini_api_key_here":
-        # Offline smart chatbot mockup
         message_lower = req.message.lower()
-        
+
         reply = "Sir, I am currently running in Offline mode as the Google AI Studio API Key is not set or requires configuration in the **Settings** panel. However, I can analyze your query locally.\n\n"
-        
+
         if "power factor" in message_lower or "pf" in message_lower:
             reply += "Regarding **Power Factor (PF)**:\n- It measures how effectively electrical power is converted into useful work output. A low PF (under 0.90) means inductive loads are drawing lagging current, leading to reactive power consumption.\n- **Recommendation**: Installing **capacitor banks** near major motors/inductive loads will neutralize lagging current, improve PF to ~0.98, and wipe out utility low-PF penalties. In your sample, correcting your PF of 0.84 could save you up to 10% in billing penalties."
         elif "demand" in message_lower or "peak load" in message_lower:
@@ -302,35 +290,30 @@ Guidelines:
             reply += "Greetings, Sir. I am Jarvis, your utility audit consultant. I can explain charges on your bill, show you how power factor penalties are calculated, or guide you in drafting a billing dispute. How can I assist you today?"
         else:
             reply += "To assist you with electricity terms, please check your settings. I can answer questions on energy consumption, solar ROI, or explain utility pricing components. What would you like to explore?"
-            
+
         return {"response": reply, "offline": True}
 
     try:
-        # Initialize Gemini API
         genai.configure(api_key=api_key)
-        
-        # We will use the latest recommended model for chats, e.g. gemini-1.5-flash
+
         model = genai.GenerativeModel(
             model_name="gemini-1.5-flash",
             system_instruction=context_instruction
         )
-        
-        # Format history for Google Generative AI chat API
-        # The history format for gemini: list of dictionaries with 'role' ('user' or 'model') and 'parts'
+
         formatted_history = []
         for msg in req.history:
             formatted_history.append({
                 "role": "user" if msg.role == "user" else "model",
                 "parts": [msg.parts]
             })
-            
+
         chat = model.start_chat(history=formatted_history)
         response = chat.send_message(req.message)
-        
+
         return {"response": response.text, "offline": False}
-        
+
     except Exception as e:
-        # Graceful error handle with a fallback prompt report
         return {
             "response": f"Sir, I encountered an error communicating with Google AI Studio: {str(e)}.\n\nRunning in local fallback: Please double-check your API key in the Settings tab.",
             "offline": True
